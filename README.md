@@ -1,1 +1,1 @@
-A generative audio pipeline 
+A generative audio pipeline for focus music
