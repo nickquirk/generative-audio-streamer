@@ -1,0 +1,179 @@
+#!/usr/bin/env python3
+
+"""
+A long-running service that continuously generates music and publishes it to a Kafka topic.
+"""
+
+import io
+import os
+import time
+from kafka import KafkaProducer
+from kafka.errors import NoBrokersAvailable
+import numpy as np
+import pypianoroll
+import torch
+
+from src.data.dataloader import (
+    NUM_PITCHES,
+    PITCH_RANGE_END,
+    PITCH_RANGE_START,
+    TIME_RESOLUTION,
+)
+from src.model.architecture import MusicLSTM
+
+# --- Configuration ---
+MODEL_LOAD_PATH = "models/music_lstm.pth"
+KAFKA_BROKER = "localhost:9092"
+KAFKA_TOPIC = "generated-music-topic"
+GENERATION_CHUNK_LENGTH = (
+    240  # Generate ~10 seconds of music per chunk (240 steps / 24 res)
+)
+PRIMER_LENGTH = 128
+TOP_K = 10
+SILENCE_PROBABILITY = 0.1
+
+# TODO
+# Change producer to generate individual notes and stream them
+
+
+def main():
+    # TODO: 1. Set up Kafka Producer
+    print("Attempting to connect to Kafka...")
+    producer = None
+    while producer is None:
+        try:
+            producer = KafkaProducer(
+                bootstrap_servers=[KAFKA_BROKER],
+            )
+            print("Successfully connected to Kafka.")
+        except NoBrokersAvailable:
+            print("Kafka broker not available. Retrying in 5 seconds...")
+            time.sleep(5)
+
+    # TODO: 2. Load the trained PyTorch model
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    print(f"Using device: {device}")
+    #        - Instantiate the MusicLSTM model.
+    print(f"Loading model from {MODEL_LOAD_PATH}...")
+    if not os.path.exists(MODEL_LOAD_PATH):
+        raise FileNotFoundError(
+            f"Model file not found at {MODEL_LOAD_PATH}. Please run the training script first."
+        )
+    #        - Move the model to the correct device
+    model = MusicLSTM().to(device)
+    #        - Load the saved weights
+    checkpoint = torch.load(MODEL_LOAD_PATH, map_location=device)
+    # extract the state dict
+    model.load_state_dict(checkpoint["model_state_dict"])
+    #        - Set the model to evaluation mode
+    model.eval()
+    print("Model loaded successfully.")
+
+    # TODO: 3. Initialize the primer sequence
+    # This tensor will be updated after each chunk is generated and will serve
+    # as the starting point for the next chunk's generation.
+    # We use a batch size of 1 as we are generating a single stream.
+    primer_sequence = torch.zeros(1, PRIMER_LENGTH, NUM_PITCHES, device=device)
+    print("Primer sequence initialized.")
+
+    # TODO: 4. Start the infinite generation loop
+    print("\nStarting music generation loop...")
+    while True:
+        with torch.no_grad():
+            generated_chunk = primer_sequence.clone()
+            # TODO:    a. Inside the loop, generate one chunk of music
+            for _ in range(GENERATION_CHUNK_LENGTH):
+                model_input = generated_chunk[:, -PRIMER_LENGTH:, :]
+                prediction = model(model_input)
+                next_step_prediction = prediction[:, -1, :]
+
+                # Top-K sampling with silence
+                top_k_probs, top_k_indices = torch.topk(next_step_prediction, TOP_K)
+
+                # Create a new probability distribution that includes the chance of silence.
+                # We add our silence probability and then normalize the top_k_probs so everything sums to 1.
+                all_probs = torch.cat(
+                    [
+                        torch.tensor([SILENCE_PROBABILITY], device=device),
+                        top_k_probs.squeeze() * (1 - SILENCE_PROBABILITY),
+                    ]
+                )
+                sampled_choice = torch.multinomial(all_probs, 1)
+
+                if sampled_choice == 0:
+                    # We chose silence, so the next step is all zeros.
+                    next_step = torch.zeros_like(next_step_prediction)
+                else:
+                    # We chose a note. Get the actual pitch index.
+                    # We subtract 1 from sampled_choice to align with top_k_indices.
+                    sampled_pitch_index = top_k_indices[:, sampled_choice - 1]
+                    next_step = torch.zeros_like(next_step_prediction)
+                    next_step.scatter_(1, sampled_pitch_index, 1.0)
+
+                generated_chunk = torch.cat(
+                    [generated_chunk, next_step.unsqueeze(1)], dim=1
+                )
+                # We only want the newly generated part, not the primer
+                generated_piano_roll_chunk = (
+                    generated_chunk.squeeze(0).cpu().numpy()[PRIMER_LENGTH:, :]
+                )
+                print(
+                    f"Generated a chunk of {len(generated_piano_roll_chunk)} time steps."
+                )
+                # TODO:    b. Convert the generated piano roll chunk to an in-memory MIDI file
+                full_piano_roll = np.zeros(
+                    (generated_piano_roll_chunk.shape[0], 128), dtype=np.uint8
+                )
+                full_piano_roll[:, PITCH_RANGE_START:PITCH_RANGE_END] = (
+                    generated_piano_roll_chunk * 100
+                )
+
+                track = pypianoroll.StandardTrack(
+                    pianoroll=full_piano_roll,
+                    program=0,
+                    is_drum=False,
+                    name="Generated Piano",
+                )
+                # Validate generated MIDI track
+                print(f"is track valid: {track.is_valid()}")
+
+                tempo_array = np.full(
+                    (len(full_piano_roll)), 120.0
+                )  # Set a constant tempo of 120 BPM
+
+                # Assuming 4/4 time signature. A measure has 4 beats.
+                # Ticks per beat = TIME_RESOLUTION = 24
+                ticks_per_measure = 4 * TIME_RESOLUTION
+                # Create the downbeat array as a 1D boolean array
+                downbeats_bool = np.zeros(len(full_piano_roll), dtype=bool)
+                downbeats_bool[::ticks_per_measure] = True
+
+                multitrack = pypianoroll.Multitrack(
+                    tracks=[track],
+                    resolution=TIME_RESOLUTION,
+                    tempo=tempo_array,
+                    downbeat=downbeats_bool,
+                )
+                print(f"is multitrack valid: {multitrack.is_valid()}")
+
+                # Convert multitract to pretty midi object
+                pm = multitrack.to_pretty_midi()
+
+                # Write the pretty_midi object to the in-memory buffer
+                midi_buffer = io.BytesIO()
+                pm.write(midi_buffer)
+                midi_buffer.seek(0)
+                # TODO:    c. Send the MIDI data to the Kafka topic
+                producer.send(KAFKA_TOPIC, midi_buffer.getvalue())
+                producer.flush()
+                print(
+                    f"Sent MIDI chunk of size {len(midi_buffer.getvalue())} bytes to Kafka topic '{KAFKA_TOPIC}'."
+                )
+                # TODO:    d. Update the primer sequence for the next iteration
+                primer_sequence = generated_chunk[:, -PRIMER_LENGTH:, :]
+                # TODO:    e. Add a small sleep to prevent overwhelming the CPU
+                time.sleep(1)
+
+
+if __name__ == "__main__":
+    main()

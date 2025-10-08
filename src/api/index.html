@@ -1,0 +1,535 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Generative Audio Player</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/tone/14.8.49/Tone.js"></script>
+
+    <style>
+      body {
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
+          Helvetica, Arial, sans-serif;
+        display: flex;
+        flex-direction: column;
+        justify-content: center;
+        align-items: center;
+        min-height: 100vh;
+        margin: 0;
+        padding: 20px;
+        background-color: #121212;
+        color: #e0e0e0;
+      }
+      .player-container {
+        text-align: center;
+        background: #1e1e1e;
+        padding: 40px 50px;
+        border-radius: 12px;
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+        border: 1px solid #333;
+        margin-bottom: 30px;
+      }
+      h1 {
+        margin-top: 0;
+        font-size: 2.5em;
+        color: #ffffff;
+      }
+      p {
+        color: #b3b3b3;
+        margin-bottom: 30px;
+      }
+      #playBtn,
+      #stopBtn {
+        font-size: 1.2em;
+        padding: 15px 30px;
+        border: none;
+        border-radius: 8px;
+        cursor: pointer;
+        transition: background-color 0.3s, transform 0.2s;
+        margin: 0 10px;
+      }
+      #playBtn {
+        background-color: #1db954;
+        color: white;
+      }
+      #playBtn:hover:not(:disabled) {
+        background-color: #1ed760;
+        transform: scale(1.05);
+      }
+      #stopBtn {
+        background-color: #555;
+        color: #fff;
+      }
+      #stopBtn:hover:not(:disabled) {
+        background-color: #666;
+        transform: scale(1.05);
+      }
+      button:disabled {
+        opacity: 0.5;
+        cursor: not-allowed;
+      }
+      #status {
+        margin-top: 25px;
+        color: #888;
+        font-style: italic;
+      }
+      #noteCount {
+        margin-top: 10px;
+        color: #666;
+        font-size: 0.9em;
+      }
+
+      .piano-roll-container {
+        background: #1e1e1e;
+        padding: 20px;
+        border-radius: 12px;
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+        border: 1px solid #333;
+        width: 100%;
+        max-width: 1200px;
+      }
+
+      .piano-roll-header {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        margin-bottom: 15px;
+      }
+
+      .piano-roll-header h2 {
+        margin: 0;
+        color: #ffffff;
+        font-size: 1.5em;
+      }
+
+      .piano-roll-info {
+        color: #888;
+        font-size: 0.9em;
+      }
+
+      #pianoRollCanvas {
+        width: 100%;
+        height: 400px;
+        background: #0a0a0a;
+        border-radius: 8px;
+        cursor: crosshair;
+        image-rendering: pixelated;
+      }
+
+      .piano-keys {
+        display: flex;
+        flex-direction: column;
+        background: #2a2a2a;
+        border-radius: 8px 0 0 8px;
+      }
+
+      .canvas-wrapper {
+        display: flex;
+        gap: 0;
+      }
+
+      #pianoKeysCanvas {
+        width: 60px;
+        height: 400px;
+        background: #1a1a1a;
+        border-radius: 8px 0 0 8px;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="player-container">
+      <h1>Generative Audio Player</h1>
+      <p>Your personal AI-generated focus music stream.</p>
+      <div>
+        <button id="playBtn">Play</button>
+        <button id="stopBtn">Stop</button>
+      </div>
+      <p id="status">Ready to play.</p>
+      <p id="noteCount">Notes played: 0</p>
+    </div>
+
+    <div class="piano-roll-container">
+      <div class="piano-roll-header">
+        <h2>Piano Roll</h2>
+        <div class="piano-roll-info">
+          <span id="activeNotesCount">Active notes: 0</span>
+        </div>
+      </div>
+      <div class="canvas-wrapper">
+        <canvas id="pianoKeysCanvas"></canvas>
+        <canvas id="pianoRollCanvas"></canvas>
+      </div>
+    </div>
+
+    <script>
+      // Piano roll visualization
+      const canvas = document.getElementById("pianoRollCanvas");
+      const ctx = canvas.getContext("2d");
+      const keysCanvas = document.getElementById("pianoKeysCanvas");
+      const keysCtx = keysCanvas.getContext("2d");
+
+      // Configuration
+      const MIN_NOTE = 21; // A0
+      const MAX_NOTE = 108; // C8
+      const NOTE_RANGE = MAX_NOTE - MIN_NOTE + 1;
+      const PIXEL_PER_SECOND = 100; // Horizontal scroll speed
+      const NOTE_HEIGHT = 4; // Height of each note row in pixels
+
+      // Set canvas sizes
+      canvas.width = 1140;
+      canvas.height = NOTE_RANGE * NOTE_HEIGHT;
+      keysCanvas.width = 60;
+      keysCanvas.height = canvas.height;
+
+      // Piano roll state
+      const activeNotes = new Map(); // note -> {startX, color} - currently playing
+      const completedNotes = []; // Array of {note, startX, endX, color} - finished notes
+      let scrollOffset = 0;
+      let lastFrameTime = Date.now();
+      const MAX_COMPLETED_NOTES = 1000; // Keep last N notes to prevent memory issues
+
+      // Note colors (cycling through hues)
+      function getNoteColor(note) {
+        const hue = (note * 15) % 360;
+        return `hsla(${hue}, 70%, 60%, 0.8)`;
+      }
+
+      // Check if a MIDI note is a black key
+      function isBlackKey(note) {
+        const noteInOctave = note % 12;
+        return [1, 3, 6, 8, 10].includes(noteInOctave);
+      }
+
+      // Get note name from MIDI number
+      function getNoteName(note) {
+        const names = [
+          "C",
+          "C#",
+          "D",
+          "D#",
+          "E",
+          "F",
+          "F#",
+          "G",
+          "G#",
+          "A",
+          "A#",
+          "B",
+        ];
+        const octave = Math.floor(note / 12) - 1;
+        const noteName = names[note % 12];
+        return `${noteName}${octave}`;
+      }
+
+      // Draw piano keys
+      function drawPianoKeys() {
+        keysCtx.fillStyle = "#1a1a1a";
+        keysCtx.fillRect(0, 0, keysCanvas.width, keysCanvas.height);
+
+        for (let note = MIN_NOTE; note <= MAX_NOTE; note++) {
+          const y = (MAX_NOTE - note) * NOTE_HEIGHT;
+          const isBlack = isBlackKey(note);
+
+          // Draw key background
+          keysCtx.fillStyle = isBlack ? "#2a2a2a" : "#3a3a3a";
+          keysCtx.fillRect(0, y, keysCanvas.width, NOTE_HEIGHT);
+
+          // Draw border
+          keysCtx.strokeStyle = "#0a0a0a";
+          keysCtx.lineWidth = 1;
+          keysCtx.strokeRect(0, y, keysCanvas.width, NOTE_HEIGHT);
+
+          // Draw note name for C notes
+          if (note % 12 === 0) {
+            keysCtx.fillStyle = "#888";
+            keysCtx.font = "10px monospace";
+            keysCtx.fillText(getNoteName(note), 5, y + NOTE_HEIGHT - 1);
+          }
+
+          // Highlight active notes
+          if (activeNotes.has(note)) {
+            keysCtx.fillStyle = getNoteColor(note);
+            keysCtx.fillRect(0, y, keysCanvas.width, NOTE_HEIGHT);
+          }
+        }
+      }
+
+      // Draw piano roll
+      function drawPianoRoll() {
+        const now = Date.now();
+        const deltaTime = (now - lastFrameTime) / 1000;
+        lastFrameTime = now;
+
+        // Scroll the canvas
+        scrollOffset += PIXEL_PER_SECOND * deltaTime;
+
+        // Clear canvas
+        ctx.fillStyle = "#0a0a0a";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+        // Draw grid lines
+        ctx.strokeStyle = "#1a1a1a";
+        ctx.lineWidth = 1;
+
+        // Horizontal lines (notes)
+        for (let note = MIN_NOTE; note <= MAX_NOTE; note++) {
+          const y = (MAX_NOTE - note) * NOTE_HEIGHT;
+          const isBlack = isBlackKey(note);
+
+          // Darker background for black keys
+          if (isBlack) {
+            ctx.fillStyle = "#0d0d0d";
+            ctx.fillRect(0, y, canvas.width, NOTE_HEIGHT);
+          }
+
+          // Highlight C notes
+          if (note % 12 === 0) {
+            ctx.strokeStyle = "#2a2a2a";
+            ctx.beginPath();
+            ctx.moveTo(0, y);
+            ctx.lineTo(canvas.width, y);
+            ctx.stroke();
+          }
+        }
+
+        // Vertical lines (time grid - every second)
+        ctx.strokeStyle = "#1a1a1a";
+        const gridSpacing = PIXEL_PER_SECOND;
+        const gridOffset = scrollOffset % gridSpacing;
+        for (let x = canvas.width - gridOffset; x >= 0; x -= gridSpacing) {
+          ctx.beginPath();
+          ctx.moveTo(x, 0);
+          ctx.lineTo(x, canvas.height);
+          ctx.stroke();
+        }
+
+        // Draw completed notes (notes that have ended)
+        completedNotes.forEach((noteData) => {
+          const y = (MAX_NOTE - noteData.note) * NOTE_HEIGHT;
+          const startX = canvas.width - (scrollOffset - noteData.startX);
+          const endX = canvas.width - (scrollOffset - noteData.endX);
+          const width = endX - startX;
+
+          // Only draw if visible on screen
+          if (endX > 0 && startX < canvas.width) {
+            const visibleStartX = Math.max(0, startX);
+            const visibleWidth = Math.min(endX, canvas.width) - visibleStartX;
+
+            if (visibleWidth > 0) {
+              ctx.fillStyle = noteData.color;
+              ctx.fillRect(visibleStartX, y, visibleWidth, NOTE_HEIGHT);
+
+              // Add border
+              ctx.strokeStyle = noteData.color.replace("0.8", "1");
+              ctx.lineWidth = 1;
+              ctx.strokeRect(visibleStartX, y, visibleWidth, NOTE_HEIGHT);
+            }
+          }
+        });
+
+        // Draw active notes (still playing)
+        activeNotes.forEach((noteData, note) => {
+          const y = (MAX_NOTE - note) * NOTE_HEIGHT;
+          const width = scrollOffset - noteData.startX;
+          const x = canvas.width - width;
+
+          if (width > 0 && x < canvas.width) {
+            // Only draw if visible
+            const visibleX = Math.max(0, x);
+            const visibleWidth = canvas.width - visibleX;
+
+            ctx.fillStyle = noteData.color;
+            ctx.fillRect(visibleX, y, visibleWidth, NOTE_HEIGHT);
+
+            // Add a brighter border for active notes
+            ctx.strokeStyle = noteData.color.replace("0.8", "1");
+            ctx.lineWidth = 1;
+            ctx.strokeRect(visibleX, y, visibleWidth, NOTE_HEIGHT);
+
+            // Add glow effect for currently playing notes
+            ctx.shadowBlur = 10;
+            ctx.shadowColor = noteData.color;
+            ctx.fillRect(visibleX, y, visibleWidth, NOTE_HEIGHT);
+            ctx.shadowBlur = 0;
+          }
+        });
+
+        // Draw playhead line
+        ctx.strokeStyle = "#1DB954";
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(canvas.width - 1, 0);
+        ctx.lineTo(canvas.width - 1, canvas.height);
+        ctx.stroke();
+
+        // Clean up completed notes that have scrolled off screen
+        while (
+          completedNotes.length > 0 &&
+          canvas.width - (scrollOffset - completedNotes[0].endX) < -100
+        ) {
+          completedNotes.shift();
+        }
+
+        // Limit total completed notes to prevent memory issues
+        if (completedNotes.length > MAX_COMPLETED_NOTES) {
+          completedNotes.splice(0, completedNotes.length - MAX_COMPLETED_NOTES);
+        }
+      }
+
+      // Animation loop
+      function animate() {
+        drawPianoRoll();
+        drawPianoKeys();
+        requestAnimationFrame(animate);
+      }
+
+      animate();
+
+      // Audio player setup
+      const playBtn = document.getElementById("playBtn");
+      const stopBtn = document.getElementById("stopBtn");
+      const status = document.getElementById("status");
+      const noteCount = document.getElementById("noteCount");
+      const activeNotesCount = document.getElementById("activeNotesCount");
+
+      let eventSource = null;
+      let notesPlayed = 0;
+      let audioActiveNotes = new Map();
+      let synth = null;
+
+      function initSynth() {
+        synth = new Tone.PolySynth(Tone.Synth, {
+          oscillator: {
+            type: "triangle",
+          },
+          envelope: {
+            attack: 0.005,
+            decay: 0.1,
+            sustain: 0.3,
+            release: 1,
+          },
+        }).toDestination();
+      }
+
+      function midiToFreq(midiNote) {
+        return Tone.Frequency(midiNote, "midi").toFrequency();
+      }
+
+      function velocityToGain(velocity) {
+        return velocity / 127;
+      }
+
+      function updateActiveNotesDisplay() {
+        activeNotesCount.textContent = `Active notes: ${activeNotes.size}`;
+      }
+
+      playBtn.onclick = async function () {
+        if (!synth) {
+          initSynth();
+        }
+
+        await Tone.start();
+        console.log("Audio context started");
+
+        status.textContent = "Connecting to stream...";
+        notesPlayed = 0;
+        noteCount.textContent = `Notes played: ${notesPlayed}`;
+
+        // Reset visualization
+        scrollOffset = 0;
+        activeNotes.clear();
+        completedNotes.length = 0;
+        updateActiveNotesDisplay();
+
+        eventSource = new EventSource("/stream");
+
+        eventSource.onopen = function () {
+          status.textContent = "Playing... (waiting for notes)";
+          playBtn.disabled = true;
+          stopBtn.disabled = false;
+        };
+
+        eventSource.onmessage = function (event) {
+          try {
+            const midiEvent = JSON.parse(event.data);
+
+            if (midiEvent.type === "noteOn") {
+              const note = midiEvent.note;
+              const freq = midiToFreq(note);
+              const velocity = velocityToGain(midiEvent.velocity || 127);
+
+              // Play audio
+              synth.triggerAttack(freq, Tone.now(), velocity);
+              audioActiveNotes.set(note, freq);
+
+              // Add to visualization - store start position
+              activeNotes.set(note, {
+                startX: scrollOffset,
+                color: getNoteColor(note),
+              });
+
+              notesPlayed++;
+              noteCount.textContent = `Notes played: ${notesPlayed}`;
+              updateActiveNotesDisplay();
+
+              if (notesPlayed === 1) {
+                status.textContent = "Playing...";
+              }
+            } else if (midiEvent.type === "noteOff") {
+              const note = midiEvent.note;
+              const freq = midiToFreq(note);
+
+              // Stop audio
+              synth.triggerRelease(freq, Tone.now());
+              audioActiveNotes.delete(note);
+
+              // Move note from active to completed
+              if (activeNotes.has(note)) {
+                const noteData = activeNotes.get(note);
+                completedNotes.push({
+                  note: note,
+                  startX: noteData.startX,
+                  endX: scrollOffset,
+                  color: noteData.color,
+                });
+                activeNotes.delete(note);
+                updateActiveNotesDisplay();
+              }
+            }
+          } catch (e) {
+            console.error("Error parsing MIDI event:", e);
+          }
+        };
+
+        eventSource.onerror = function (error) {
+          console.error("EventSource error:", error);
+          status.textContent = "Connection lost. Retrying...";
+        };
+      };
+
+      stopBtn.onclick = function () {
+        if (eventSource) {
+          eventSource.close();
+          eventSource = null;
+        }
+
+        // Stop all audio
+        audioActiveNotes.forEach((freq) => {
+          synth.triggerRelease(freq, Tone.now());
+        });
+        audioActiveNotes.clear();
+
+        // Clear visualization
+        activeNotes.clear();
+        completedNotes.length = 0;
+        updateActiveNotesDisplay();
+
+        status.textContent = "Stopped. Ready to play again.";
+        playBtn.disabled = false;
+        stopBtn.disabled = true;
+      };
+
+      stopBtn.disabled = true;
+    </script>
+  </body>
+</html>

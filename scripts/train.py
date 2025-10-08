@@ -10,19 +10,17 @@ from tqdm import tqdm
 from src.data.dataloader import MidiPianorollDataset
 from src.model.architecture import MusicLSTM
 
-
 MIDI_DIRECTORY = "dummy_midi"  # Path to the training data
 MODEL_SAVE_PATH = "models/music_lstm.pth"  # Where to save the final trained model
 NUM_EPOCHS = 50  # How many times to loop over the dataset
 BATCH_SIZE = 64  #  Number of sequences per training batch
 LEARNING_RATE = 0.001  # Step size for the optimizer. 1e-3 is the defacto standard for the Adam optimiser
 
-
 # 4. [ ] Set up the device (use CUDA GPU if available, otherwise CPU).
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 print(f"Using device: {device}")
 
-# Make model save directory
+# Make model directory
 os.makedirs(os.path.dirname(MODEL_SAVE_PATH), exist_ok=True)
 
 # 5. [ ] Instantiate the MidiPianoRollDataset.

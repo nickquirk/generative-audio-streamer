@@ -1,0 +1,179 @@
+#!/usr/bin/env python3
+
+
+"""
+FastAPI application to stream generated music chunks from a Kafka topic.
+"""
+
+import asyncio
+import io
+import json
+import os
+import time
+from fastapi import FastAPI
+from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.middleware.cors import CORSMiddleware
+from kafka import KafkaConsumer
+from kafka.errors import NoBrokersAvailable
+import pretty_midi
+
+# --- Configuration ---
+KAFKA_BROKER = "localhost:9092"
+KAFKA_TOPIC = "generated-music-topic"
+# --- FastAPI App Initialization ---
+app = FastAPI(
+    title="generative-audio-streamer",
+    description="An API for streaming AI-generated focus music.",
+    version="0.1.0",
+)
+
+# Add CORS middleware to allow browser access
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],  # In production, specify actual origins
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+# --- Root Endpoint ---
+@app.get("/")
+async def read_root():
+    """Serves the main HTML player page."""
+    current_dir = os.path.dirname(os.path.realpath(__file__))
+    html_path = os.path.join(current_dir, "index.html")
+    if os.path.exists(html_path):
+        return FileResponse(html_path)
+    return {"error": "index.html not found"}
+
+
+# TODO: 1. Create a Kafka Consumer.
+# --- Kafka Consumer ---
+# We will create the consumer when the first stream request comes in.
+# This avoids a connection attempt when the server starts up, which might fail
+# if Kafka isn't ready yet.
+consumer = None
+
+
+def get_kafka_consumer():
+    global consumer
+    if consumer is None:
+        print("Attempting to connect to Kafka consumer...")
+        while consumer is None:
+            try:
+                consumer = KafkaConsumer(
+                    KAFKA_TOPIC,
+                    bootstrap_servers=[KAFKA_BROKER],
+                    # Start reading from the latest message in the topic
+                    auto_offset_reset="latest",
+                )
+                print("Successfully connected to Kafka consumer.")
+            except NoBrokersAvailable:
+                print(
+                    "Kafka broker not available for consumer. Retrying in 5 seconds..."
+                )
+                time.sleep(5)
+    return consumer
+
+
+# --- Streaming Logic ---
+# TODO: 2. Define a generator function to yield messages from Kafka.
+async def kafka_consumer_generator():
+    """
+    A generator function that yields messages from the Kafka topic.
+    This will be used by the /stream endpoint.
+    """
+    consumer = get_kafka_consumer()
+    print("Starting to stream messages from Kafka...")
+    try:
+        for message in consumer:
+            # The message value is the raw bytes of the MIDI chunk
+            yield message.value
+    except Exception as e:
+        print(f"An error occurred in the Kafka consumer generator: {e}")
+    finally:
+        print("Stopping Kafka stream.")
+
+
+# --- Streaming Logic ---
+async def midi_event_stream_generator():
+    """
+    Generator that consumes MIDI chunks from Kafka, parses them,
+    and yields individual note events as Server-Sent Events (SSE).
+    """
+    consumer = get_kafka_consumer()
+    print("Starting to stream MIDI events from Kafka...")
+
+    try:
+        while True:
+            # Poll for messages (non-blocking)
+            messages = consumer.poll(timeout_ms=100)
+
+            if not messages:
+                # Send a keepalive comment to prevent connection timeout
+                yield ": keepalive\n\n"
+                await asyncio.sleep(0.1)
+                continue
+
+            for topic_partition, records in messages.items():
+                for message in records:
+                    try:
+                        # Parse the MIDI bytes
+                        midi_data = message.value
+                        midi_file = pretty_midi.PrettyMIDI(io.BytesIO(midi_data))
+
+                        # Extract note events from all instruments
+                        for instrument in midi_file.instruments:
+                            for note in instrument.notes:
+                                # Send note_on event
+                                note_on_event = {
+                                    "type": "noteOn",
+                                    "note": note.pitch,
+                                    "velocity": int(note.velocity),
+                                    "time": note.start,
+                                    "duration": note.end - note.start,
+                                }
+                                yield f"data: {json.dumps(note_on_event)}\n\n"
+
+                                # Schedule note_off event
+                                note_off_event = {
+                                    "type": "noteOff",
+                                    "note": note.pitch,
+                                    "time": note.end,
+                                }
+                                yield f"data: {json.dumps(note_off_event)}\n\n"
+
+                        print(
+                            f"Processed MIDI chunk with {len(midi_file.instruments[0].notes) if midi_file.instruments else 0} notes"
+                        )
+
+                    except Exception as e:
+                        print(f"Error parsing MIDI chunk: {e}")
+                        continue
+
+            await asyncio.sleep(0.01)
+
+    except Exception as e:
+        print(f"Error in MIDI event stream: {e}")
+    finally:
+        print("Stopping MIDI event stream.")
+
+
+# --- Stream Endpoint ---
+# TODO: 3. Create the /stream endpoint that uses the generator function.
+@app.get("/stream")
+async def stream_midi_events():
+    """
+    Streams generated MIDI events from the Kafka topic as Server-Sent Events.
+    Each event contains note on/off information that can be played in the browser.
+    """
+    return StreamingResponse(
+        midi_event_stream_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",  # Disable buffering in nginx
+        },
+    )

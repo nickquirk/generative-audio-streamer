@@ -8,6 +8,10 @@ numpy = "*"
 pypianoroll = "*"
 torch = "*"
 tqdm = "*"
+torchviz = "*"
+graphviz = "*"
+kafka-python = "*"
+fastapi = {extras = ["standard"], version = "*"}
 
 [dev-packages]
 
