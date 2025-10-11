@@ -27,7 +27,7 @@ KAFKA_TOPIC = "generated-music-topic"
 PRIMER_LENGTH = 128
 TOP_K = 10
 SILENCE_PROBABILITY = 0.1
-TEMPO_BPM = 100
+TEMPO_BPM = 50
 
 # Calculate time per step in seconds
 # 24 steps per beat, 120 BPM = 2 beats per second
@@ -67,8 +67,8 @@ def piano_roll_to_note_events(piano_roll_step, step_index, active_notes):
                     "note": int(
                         pitch + PITCH_RANGE_START
                     ),  # Convert back to MIDI note number
-                    "time": current_time,
-                    "duration": duration,  # Will be calculated when note ends
+                    "time": round(current_time, 2),
+                    "duration": round(duration, 2),  # Will be calculated when note ends
                 }
             )
 
@@ -88,7 +88,7 @@ def piano_roll_to_note_events(piano_roll_step, step_index, active_notes):
                         pitch + PITCH_RANGE_START
                     ),  # Convert back to MIDI note number
                     "velocity": 80,  # Default velocity
-                    "time": current_time,
+                    "time": round(current_time, 2),
                 }
             )
 
@@ -180,7 +180,7 @@ def main():
             for event in events:
                 producer.send(KAFKA_TOPIC, event)
                 print(
-                    f"Sent {event['type']}: note {event['note']} at time {event['time']:.3f}s"
+                    f"Sent {event['type']}: note {event['note']} at time {event['time']:.2f}s"
                 )
 
             producer.flush()

@@ -101,7 +101,6 @@ async def midi_event_stream_generator():
                         # The message value is already a JSON string (from the producer)
                         # Decode it to dict
                         note_event = json.loads(message.value.decode("utf-8"))
-                        print(f"{note_event}")
 
                         # Forward the event to the browser
                         yield f"data: {json.dumps(note_event)}\n\n".encode("utf-8")
