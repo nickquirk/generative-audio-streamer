@@ -406,14 +406,4 @@ python scripts/visualise.py
 2. Update `MIDI_DIRECTORY` in `scripts/train.py`
 3. Run training
 
-## License
-
-[Your License Here]
-
-## Contributing
-
-[Your Contributing Guidelines Here]
-
----
-
 **Note**: This system generates music based on patterns learned from your training data. The quality and style of generated music depend on the diversity and quality of your MIDI dataset.
