@@ -13,7 +13,7 @@ from kafka.errors import NoBrokersAvailable
 import numpy as np
 import torch
 
-from src.data.dataloader import (
+from src.data_ingenstion.dataloader import (
     NUM_PITCHES,
     PITCH_RANGE_START,
     TIME_RESOLUTION,

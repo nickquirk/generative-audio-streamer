@@ -7,7 +7,7 @@ A long-running service that continuously generates music and publishes it to a K
 import os
 import torch
 
-from src.data.dataloader import NUM_PITCHES
+from src.data_ingenstion.dataloader import NUM_PITCHES
 from src.model.architecture import MusicLSTM
 
 # --- Configuration ---

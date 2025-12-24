@@ -6,7 +6,7 @@ import numpy as np
 import pypianoroll
 import torch
 
-from src.data.dataloader import (
+from src.data_ingenstion.dataloader import (
     NUM_PITCHES,
     PITCH_RANGE_END,
     PITCH_RANGE_START,

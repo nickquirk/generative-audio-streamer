@@ -7,7 +7,7 @@ import torch.nn as nn
 from torch.utils.data import DataLoader
 from tqdm import tqdm
 
-from src.data.dataloader import MidiPianorollDataset
+from src.data_ingenstion.dataloader import MidiPianorollDataset
 from src.model.architecture import MusicLSTM
 
 MIDI_DIRECTORY = "dummy_midi"  # Path to the training data
