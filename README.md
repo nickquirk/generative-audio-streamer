@@ -1,6 +1,6 @@
-# Generative Audio Pipeline for Focus Music
+# Generative Audio Pipeline
 
-An AI-powered music generation system that creates continuous focus music using LSTM neural networks and streams it in real-time through a web interface.
+An AI-powered music generation system that creates a continuous stream of MIDI notes using LSTM neural networks and streams it in real-time through a web interface.
 
 ## Overview
 
